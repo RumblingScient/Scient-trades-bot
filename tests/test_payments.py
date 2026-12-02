@@ -1193,3 +1193,22 @@ def test_rejoin_restores_role_with_zero_days_left(bot_mod, monkeypatch):
     subs["10"] = {"plan": "1month", "expires": (now - timedelta(hours=6)).isoformat()}
     asyncio.run(mem.on_member_join(m2))
     assert m2.roles == []
+
+
+def test_gift_all_extends_active_only_from_current_expiry():
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    subs = {
+        "1": {"plan": "1month", "expires": (now + timedelta(days=10)).isoformat(), "history": [], "reminded": [7]},
+        "2": {"plan": "1month", "expires": (now - timedelta(days=1)).isoformat(), "history": []},          # expired
+        "3": {"plan": "lifetime", "days": 36500, "expires": (now + timedelta(days=36500)).isoformat(), "history": []},
+        "4": {"plan": "3months", "expires": (now + timedelta(days=80)).isoformat(), "history": []},
+    }
+    done = subsvc.gift_all(subs, 60, by="MSK", note="thank you", now=now)
+    assert sorted(done) == ["1", "4"]
+    assert subsvc.expiry(subs["1"]) == now + timedelta(days=70) and subs["1"]["reminded"] == []
+    assert subsvc.expiry(subs["4"]) == now + timedelta(days=140)
+    assert subsvc.expiry(subs["2"]) == now - timedelta(days=1) and subs["3"]["history"] == []
+    row = subs["1"]["history"][-1]
+    assert row["usd"] == 0.0 and row["gift_days"] == 60 and row["note"] == "thank you"
+    with pytest.raises(UserError):
+        subsvc.gift_all(subs, 0, by="MSK")

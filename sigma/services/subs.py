@@ -108,6 +108,26 @@ def grant(subs: dict, uid, name: str, plan: str, by: str, note: str = "", tx: st
     return rec
 
 
+def gift_all(subs: dict, days: int, by: str, note: str = "", now=None) -> list:
+    """Extend every ACTIVE record by `days` from its current expiry (not from now - nobody loses time). Lifetime
+    and already-expired records are skipped; revoked ones aren't in `subs` at all. Mutates subs; returns the uids
+    that were extended. A zero-dollar history row keeps the gift visible in the member card and revenue stays untouched."""
+    now = now or _now()
+    if days <= 0:
+        raise UserError("Days must be a positive number.")
+    done = []
+    for uid, rec in subs.items():
+        cur = expiry(rec)
+        if cur is None or cur <= now or is_lifetime(rec):
+            continue
+        rec["expires"] = (cur + timedelta(days=days)).isoformat()
+        rec["reminded"] = []                                   # a fresh window means fresh reminders
+        rec.setdefault("history", []).append({"plan": rec.get("plan"), "price": 0.0, "usd": 0.0, "at": now.isoformat(),
+                                              "by": by, "tx": None, "gift_days": days, "note": (note or "")[:120]})
+        done.append(uid)
+    return done
+
+
 def revoke(subs: dict, uid) -> dict:
     rec = subs.pop(str(uid), None)
     if rec is None:

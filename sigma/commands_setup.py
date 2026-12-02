@@ -94,6 +94,7 @@ async def _post_card(interaction, rec: dict, channel_id: int, spot: bool, chart,
                 await thread.send(f"**{body_label}:** {body[:1900]}")
             except Exception:
                 pass
+        await actions.thread_controls(store.SPOT if spot else store.FUT, msg.id, rec, thread)
     except discord.HTTPException:
         rec["thread_id"] = None
     return msg, channel

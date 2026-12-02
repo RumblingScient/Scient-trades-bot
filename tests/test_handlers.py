@@ -618,3 +618,34 @@ def test_post_save_failures_are_reported_not_hidden(env, monkeypatch):
     assert t["entry1_filled"] and view.last.startswith("Updated: Entry filled")
     assert "Saved, but the board, feed update failed" in view.last
     assert env["calls"]["thread"][-1] == "**Entry filled**"       # the steps after the failed one still ran
+
+
+def test_thread_controls_posted_in_thread_and_boot_pass_backfills(env, monkeypatch):
+    """Discord doesn't run the starter message's buttons from the thread view, so every thread gets its own
+    controls message; the boot pass adds one to existing open threads exactly once."""
+    from sigma import actions
+    sent = []
+
+    class Thread:
+        id = 555
+        async def send(self, content=None, view=None, **k):
+            sent.append((content, [c.custom_id for c in view.children]))
+            class M: id = 999
+            return M()
+    rec = {"pair": "SOL", "thread_id": 555}
+    ok = asyncio.run(actions.thread_controls("fut", "11", rec, Thread()))
+    assert ok and rec["thread_ctrl_id"] == 999 and "desk:fut:11" in sent[0][1] and "tsz:usd:11" in sent[0][1]
+    # boot backfill: a record with a thread but no controls gets one; next run skips it
+    monkeypatch.setattr(actions.bot, "get_channel", lambda cid: Thread() if cid == 555 else None, raising=False)
+    live = {"11": {"pair": "SOL", "channel_id": 1, "message_id": 11, "thread_id": 555, "card_view": 2}}
+    monkeypatch.setattr(actions.store, "load", lambda kind: dict(live) if kind == "fut" else {})
+    saved = {}
+    monkeypatch.setattr(actions.store, "save", lambda kind, d: saved.update(d))
+    import asyncio as _aio
+    async def _nosleep(*a): pass
+    monkeypatch.setattr(_aio, "sleep", _nosleep)
+    asyncio.run(actions.ensure_card_views())
+    assert saved["11"]["thread_ctrl_id"] == 999 and len(sent) == 2
+    live["11"]["thread_ctrl_id"] = 999
+    asyncio.run(actions.ensure_card_views())
+    assert len(sent) == 2

@@ -186,4 +186,69 @@ async def admin_import(interaction: discord.Interaction, action: app_commands.Ch
                                     f"Open `/admin desk` -> Unrecorded to see what's left.", ephemeral=True)
 
 
+class _GiftConfirm(discord.ui.View):
+    """One click to apply, so a mistyped number never hits 100 members."""
+    def __init__(self, days: int, note: str, dm: bool, count: int, actor):
+        super().__init__(timeout=120)
+        self.days, self.note, self.dm, self.count, self.actor = days, note, dm, count, actor
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.actor.id
+
+    @discord.ui.button(label="Gift to everyone", style=discord.ButtonStyle.success)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True)
+        from sigma.services import subs as subsvc
+        from sigma.storage import load_subs, save_subs, SUBS_LOCK
+        async with SUBS_LOCK:
+            subs = load_subs()
+            done = subsvc.gift_all(subs, self.days, by=self.actor.display_name, note=self.note)
+            save_subs(subs)
+        sent = 0
+        if self.dm:
+            for uid in done:
+                try:
+                    u = bot.get_user(int(uid)) or await bot.fetch_user(int(uid))
+                    rec = subs[uid]
+                    exp = subsvc.expiry(rec)
+                    await u.send(f"Sigma Pro - **{self.days} days added** to your membership as a gift"
+                                 + (f": {self.note}" if self.note else ".")
+                                 + (f"\nNew expiry: **{exp:%d %b %Y}**" if exp else ""))
+                    sent += 1
+                except Exception:
+                    pass
+        await mod_log(f"**Gift** by {self.actor.display_name}: +{self.days} days to {len(done)} active member(s)"
+                      + (f" - {self.note}" if self.note else "") + (f" - {sent} DM(s) sent" if self.dm else ""))
+        self.stop()
+        await interaction.edit_original_response(content=f"Done - **+{self.days} days** for **{len(done)}** member(s)"
+                                                 + (f", {sent} DMs sent" if self.dm else "") + ".", view=None, embed=None)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="Cancelled - nothing changed.", view=None, embed=None)
+
+
+@admin.command(name="gift", description="Add days to EVERY active Pro membership at once - e.g. a 2-month gift to all members")
+@app_commands.describe(days="Days to add to everyone (60 = two months)", note="Why - shown in the member DM and the mod-log",
+                       dm="Tell each member by DM (default: yes)")
+async def admin_gift(interaction: discord.Interaction, days: app_commands.Range[int, 1, 3650], note: str = None, dm: bool = True):
+    if not _admin_only(interaction):
+        await interaction.response.send_message("Admins only.", ephemeral=True)
+        return
+    from sigma.services import subs as subsvc
+    from sigma.storage import load_subs
+    subs = load_subs()
+    now = subsvc._now()
+    active = [u for u, r in subs.items() if (subsvc.expiry(r) or now) > now and not subsvc.is_lifetime(r)]
+    if not active:
+        await interaction.response.send_message("No active (non-lifetime) memberships to extend.", ephemeral=True)
+        return
+    await interaction.response.send_message(
+        f"Add **{days} days** to **{len(active)}** active member(s)? Expired and lifetime records are skipped; "
+        f"everyone's new expiry = current expiry + {days} days." + (f"\nNote: {note}" if note else "")
+        + ("\nEach member gets a DM." if dm else "\nNo DMs."),
+        view=_GiftConfirm(days, note or "", dm, len(active), interaction.user), ephemeral=True)
+
+
 bot.tree.add_command(admin)

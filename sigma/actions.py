@@ -63,6 +63,31 @@ def card_view(kind: str, key) -> discord.ui.View:
     return SpotCardView(key) if kind == store.SPOT else TradeSizerView(key)
 
 
+THREAD_CTRL_TEXT = "Controls for this setup - the same buttons as the card, so it can be managed from inside the thread."
+
+
+async def thread_controls(kind: str, key, rec: dict, thread=None) -> bool:
+    """Post the card's buttons (sizer + Manage) as a message inside the trade thread. Discord doesn't run the
+    starter message's components from the thread view, so a thread link alone left analysts without Manage."""
+    if thread is None:
+        tid = rec.get("thread_id")
+        if not tid:
+            return False
+        thread = bot.get_channel(tid)
+        if thread is None:
+            try:
+                thread = await bot.fetch_channel(tid)
+            except Exception:
+                return False
+    try:
+        m = await thread.send(THREAD_CTRL_TEXT, view=card_view(kind, key))
+        rec["thread_ctrl_id"] = m.id
+        return True
+    except Exception as ex:
+        print(f"[actions] thread controls failed for {rec.get('pair')}: {ex}", flush=True)
+        return False
+
+
 async def _step(failed: list, name: str, rec: dict, coro):
     """One after-save step. The record is already on disk, so a Discord hiccup here must not surface as an error
     that reads like the change was lost - log it, remember the step name for the reply, carry on."""
@@ -192,18 +217,31 @@ async def ensure_card_views():
     for kind in (store.FUT, store.SPOT):
         snapshot = store.load(kind)
         for key, rec in snapshot.items():
-            if rec.get("card_view") == 2 or not rec.get("channel_id") or not rec.get("message_id"):
+            if not rec.get("channel_id") or not rec.get("message_id"):
                 continue
             if rec.get("closed") and str(rec.get("closed_at") or "") < cutoff:
                 continue
+            need_card = rec.get("card_view") != 2
+            need_thread = bool(rec.get("thread_id")) and not rec.get("thread_ctrl_id") and not rec.get("closed")
+            if not (need_card or need_thread):
+                continue
             try:
-                ch = bot.get_channel(rec["channel_id"]) or await bot.fetch_channel(rec["channel_id"])
-                msg = await ch.fetch_message(rec["message_id"])
-                await msg.edit(view=card_view(kind, key))
+                if need_card:
+                    ch = bot.get_channel(rec["channel_id"]) or await bot.fetch_channel(rec["channel_id"])
+                    msg = await ch.fetch_message(rec["message_id"])
+                    await msg.edit(view=card_view(kind, key))
+                ctrl_id = None
+                if need_thread:
+                    tmp = dict(rec)
+                    if await thread_controls(kind, key, tmp):
+                        ctrl_id = tmp.get("thread_ctrl_id")
                 async with STATE_LOCK:
                     live = store.load(kind)
                     if key in live:
-                        live[key]["card_view"] = 2
+                        if need_card:
+                            live[key]["card_view"] = 2
+                        if ctrl_id:
+                            live[key]["thread_ctrl_id"] = ctrl_id
                         store.save(kind, live)
                 n += 1
                 await asyncio.sleep(0.7)
