@@ -108,24 +108,46 @@ def grant(subs: dict, uid, name: str, plan: str, by: str, note: str = "", tx: st
     return rec
 
 
-def gift_all(subs: dict, days: int, by: str, note: str = "", now=None) -> list:
+def gift_all(subs: dict, days: int, by: str, note: str = "", now=None, gift_id: str = None) -> list:
     """Extend every ACTIVE record by `days` from its current expiry (not from now - nobody loses time). Lifetime
     and already-expired records are skipped; revoked ones aren't in `subs` at all. Mutates subs; returns the uids
     that were extended. A zero-dollar history row keeps the gift visible in the member card and revenue stays untouched."""
     now = now or _now()
     if days <= 0:
         raise UserError("Days must be a positive number.")
+    gift_id = gift_id or f"gift:{by}:{days}:{now:%Y%m%d%H%M}"   # the same gift applied twice is a no-op (double click)
     done = []
     for uid, rec in subs.items():
         cur = expiry(rec)
         if cur is None or cur <= now or is_lifetime(rec):
             continue
+        if any(h.get("gift_id") == gift_id for h in rec.get("history", [])):
+            continue
         rec["expires"] = (cur + timedelta(days=days)).isoformat()
         rec["reminded"] = []                                   # a fresh window means fresh reminders
         rec.setdefault("history", []).append({"plan": rec.get("plan"), "price": 0.0, "usd": 0.0, "at": now.isoformat(),
-                                              "by": by, "tx": None, "gift_days": days, "note": (note or "")[:120]})
+                                              "by": by, "tx": None, "gift_days": days, "gift_id": gift_id, "note": (note or "")[:120]})
         done.append(uid)
     return done
+
+
+def undo_gift(subs: dict, gift_days: int, by: str = None, keep_first: bool = True) -> list:
+    """Reverse duplicate gift rows: for each record with more than one gift row of `gift_days` (same actor), keep the
+    first and take the extra days back. Used once to repair a double-applied gift; returns the uids touched."""
+    fixed = []
+    for uid, rec in subs.items():
+        rows = [h for h in rec.get("history", []) if h.get("gift_days") == gift_days and (by is None or h.get("by") == by)]
+        if len(rows) < 2:
+            continue
+        extra = rows[1:] if keep_first else rows
+        cur = expiry(rec)
+        if cur is None:
+            continue
+        rec["expires"] = (cur - timedelta(days=gift_days * len(extra))).isoformat()
+        drop = {id(h) for h in extra}                           # by identity - two identical rows must not both go
+        rec["history"] = [h for h in rec["history"] if id(h) not in drop]
+        fixed.append(uid)
+    return fixed
 
 
 def revoke(subs: dict, uid) -> dict:

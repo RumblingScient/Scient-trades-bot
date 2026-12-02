@@ -1212,3 +1212,11 @@ def test_gift_all_extends_active_only_from_current_expiry():
     assert row["usd"] == 0.0 and row["gift_days"] == 60 and row["note"] == "thank you"
     with pytest.raises(UserError):
         subsvc.gift_all(subs, 0, by="MSK")
+    # the same gift applied again (double click) changes nothing
+    assert subsvc.gift_all(subs, 60, by="MSK", note="thank you", now=now) == []
+    assert subsvc.expiry(subs["1"]) == now + timedelta(days=70)
+    # a gift that did slip through twice (older bot) is reversible: keep the first, take the rest back
+    subs["1"]["history"].append(dict(subs["1"]["history"][-1], gift_id="other"))
+    subs["1"]["expires"] = (now + timedelta(days=130)).isoformat()
+    assert subsvc.undo_gift(subs, 60, by="MSK") == ["1"]
+    assert subsvc.expiry(subs["1"]) == now + timedelta(days=70) and len([h for h in subs["1"]["history"] if h.get("gift_days")]) == 1

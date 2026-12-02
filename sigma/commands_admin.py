@@ -191,13 +191,20 @@ class _GiftConfirm(discord.ui.View):
     def __init__(self, days: int, note: str, dm: bool, count: int, actor):
         super().__init__(timeout=120)
         self.days, self.note, self.dm, self.count, self.actor = days, note, dm, count, actor
+        self.done = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return interaction.user.id == self.actor.id
 
     @discord.ui.button(label="Gift to everyone", style=discord.ButtonStyle.success)
     async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer(ephemeral=True)
+        if self.done:                                          # the DM loop takes a while - a second click must not re-apply
+            await interaction.response.send_message("Already applied.", ephemeral=True)
+            return
+        self.done = True
+        for c in self.children:
+            c.disabled = True
+        await interaction.response.edit_message(content=f"Applying +{self.days} days to {self.count} member(s)...", view=self)
         from sigma.services import subs as subsvc
         from sigma.storage import load_subs, save_subs, SUBS_LOCK
         async with SUBS_LOCK:
